@@ -1,0 +1,86 @@
+const blankBook = () => ({products:[],suppliers:[],quotes:[]});
+let revision=0, busy=false, authenticated=false, dirty=false;
+let lastSaved=blankBook();
+const panel=document.querySelector('main');
+const statusText=message=>{$('syncStatus').textContent=message};
+const config=window.priceCloudConfig;
+const client=config.url && config.publishableKey && window.supabase
+  ? window.supabase.createClient(config.url,config.publishableKey) : null;
+
+function clearDrafts(){
+  $('productForm').reset(); $('supplierForm').reset(); $('pid').value='';
+  $('productHeading').textContent='ثبت کالا یا استعلام جدید'; dirty=false;
+}
+async function fetchBook(){
+  const {data,error}=await client.from('price_books').select('book,revision').maybeSingle();
+  if(error) throw error;
+  return {book:data?.book??blankBook(),revision:data?.revision??0};
+}
+function applySnapshot(snapshot){
+  revision=snapshot.revision;
+  lastSaved=structuredClone(snapshot.book);
+  db=snapshot.book;
+  render();
+}
+async function refresh(force=false){
+  if(!authenticated || busy || (!force && document.hidden))return;
+  busy=true;
+  // Freeze mutations while a newer snapshot is being installed.
+  panel.inert=true;
+  try{
+    const next=await fetchBook();
+    if(force || next.revision!==revision){
+      if(dirty && !force){statusText('فهرست در دستگاه دیگری تغییر کرده است. قبل از ثبت، فرم را بررسی کنید.');return}
+      applySnapshot(next);
+    }
+    statusText('فهرست به‌روز است');
+  }catch{statusText('دریافت اطلاعات ممکن نشد. اتصال را بررسی کنید.')}
+  finally{busy=false;panel.inert=!authenticated}
+}
+async function persist(){
+  if(!authenticated || busy)return false;
+  busy=true;panel.inert=true;statusText('در حال ذخیره…');
+  try{
+    const next=revision+1;
+    const table=client.from('price_books');
+    const op=revision ? table.update({book:db,revision:next}).eq('revision',revision)
+                      : table.insert({book:db,revision:1});
+    const {data,error}=await op.select('revision').maybeSingle();
+    if(error || !data){
+      if(!data && (!error || error.code==='23505')){
+        applySnapshot(await fetchBook());
+        clearDrafts();
+        throw Error('هم‌زمان در دستگاه دیگر تغییری ثبت شد. فهرست تازه نمایش داده شد؛ تغییر خود را دوباره وارد کنید.');
+      }
+      throw Error('ثبت تأیید نشد. اتصال را بررسی کنید و فهرست را تازه کنید.');
+    }
+    revision=data.revision;lastSaved=structuredClone(db);dirty=false;render();
+    statusText('ذخیره شد');return true;
+  }catch(e){db=structuredClone(lastSaved);render();statusText(e.message);return false}
+  finally{busy=false;panel.inert=!authenticated}
+}
+async function start(){
+  if(!client){statusText('برای راه‌اندازی، نشانی پروژه و کلید عمومی را در config.js تنظیم کنید.');return}
+  $('loginButton').disabled=false;
+  async function showSession(session){
+    if(!session){authenticated=false;panel.hidden=true;panel.inert=true;$('login').hidden=false;$('logout').hidden=true;applySnapshot({book:blankBook(),revision:0});clearDrafts();statusText('برای دیدن فهرست وارد شوید');return}
+    if(authenticated)return;
+    $('login').hidden=true;$('logout').hidden=false;authenticated=true;
+    await refresh(true);panel.hidden=false;
+  }
+  client.auth.onAuthStateChange((event,session)=>{setTimeout(()=>showSession(session),0)});
+  $('login').onsubmit=async e=>{
+    e.preventDefault();$('loginButton').disabled=true;
+    try{const {error}=await client.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;$('password').value=''}
+    catch{statusText('ورود انجام نشد. ایمیل، رمز و اتصال را بررسی کنید.')}
+    finally{$('loginButton').disabled=false}
+  };
+  $('logout').onclick=async()=>{if(busy)return;await client.auth.signOut({scope:'local'})};
+  setInterval(()=>refresh(),5000);
+  window.addEventListener('focus',()=>refresh());
+  window.addEventListener('online',()=>refresh());
+  document.addEventListener('visibilitychange',()=>refresh());
+}
+document.querySelectorAll('#productForm,#supplierForm').forEach(f=>f.addEventListener('input',()=>{dirty=true}));
+$('reloadBook').onclick=()=>{if(!busy && (!dirty || confirm('فرم در حال ویرایش کنار گذاشته شود؟'))){clearDrafts();refresh(true)}};
+start();
