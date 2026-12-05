@@ -4,6 +4,11 @@ let lastSaved=blankBook();
 const panel=document.querySelector('main');
 const statusText=message=>{$('syncStatus').textContent=message};
 const config=window.priceCloudConfig;
+const recoveryFlag = 'parsaArtPasswordRecovery';
+const callback = new URLSearchParams(location.hash.slice(1));
+const recoveryLink = callback.get('type') === 'recovery';
+const callbackFailed = callback.has('error') || callback.has('error_code');
+let recovering = sessionStorage.getItem(recoveryFlag) === 'yes' || recoveryLink;
 const client=config.url && config.publishableKey && window.supabase
   ? window.supabase.createClient(config.url,config.publishableKey) : null;
 
@@ -62,13 +67,56 @@ async function persist(){
 async function start(){
   if(!client){statusText('برای راه‌اندازی، نشانی پروژه و کلید عمومی را در config.js تنظیم کنید.');return}
   $('loginButton').disabled=false;
+  const recoveryForm = document.createElement('form');
+  recoveryForm.hidden = true;
+  recoveryForm.innerHTML = '<label>رمز جدید برنامه<input type="password" name="newPassword" autocomplete="new-password" required minlength="6"></label><button class="primary">ذخیره رمز جدید</button>';
+  $('login').after(recoveryForm);
+  recoveryForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = recoveryForm.querySelector('button');
+    button.disabled = true;
+    try {
+      const {error} = await client.auth.updateUser({password: recoveryForm.elements.newPassword.value});
+      if (error) throw error;
+      recoveryForm.reset();
+      recoveryForm.hidden = true;
+      recovering = false;
+      sessionStorage.removeItem(recoveryFlag);
+      const {data} = await client.auth.getSession();
+      await showSession(data.session);
+      statusText('رمز جدید ذخیره شد.');
+    } catch (error) {
+      statusText('ثبت رمز انجام نشد. ' + error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
   async function showSession(session){
-    if(!session){authenticated=false;panel.hidden=true;panel.inert=true;$('login').hidden=false;$('logout').hidden=true;applySnapshot({book:blankBook(),revision:0});clearDrafts();statusText('برای دیدن فهرست وارد شوید');return}
+    if (session && recovering && !callbackFailed) {
+      sessionStorage.setItem(recoveryFlag, 'yes');
+      authenticated = false;
+      panel.hidden = true;
+      panel.inert = true;
+      $('logout').hidden = true;
+      $('login').hidden = true;
+      recoveryForm.hidden = false;
+      statusText('برای حساب فهرست قیمت‌ها یک رمز جدید تعیین کنید.');
+      return;
+    }
+    if (!session) {
+      recoveryForm.hidden = true;
+      recovering = false;
+      sessionStorage.removeItem(recoveryFlag);
+    }
+    if(!session){authenticated=false;panel.hidden=true;panel.inert=true;$('login').hidden=false;$('logout').hidden=true;applySnapshot({book:blankBook(),revision:0});clearDrafts();statusText(callbackFailed || recoveryLink ? 'لینک بازیابی معتبر نیست. لینک تازه درخواست کنید.' : 'برای دیدن فهرست وارد شوید');return}
     if(authenticated)return;
     $('login').hidden=true;$('logout').hidden=false;authenticated=true;
     await refresh(true);panel.hidden=false;
   }
-  client.auth.onAuthStateChange((event,session)=>{setTimeout(()=>showSession(session),0)});
+  client.auth.onAuthStateChange((event,session)=>{
+    if (event === 'PASSWORD_RECOVERY') recovering = true;
+    setTimeout(()=>showSession(session),0);
+  });
   $('login').onsubmit=async e=>{
     e.preventDefault();$('loginButton').disabled=true;
     try{const {error}=await client.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;$('password').value=''}
