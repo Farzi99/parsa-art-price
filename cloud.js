@@ -138,6 +138,34 @@ async function start(){
     catch{statusText('ورود انجام نشد. ایمیل، رمز و اتصال را بررسی کنید.')}
     finally{$('loginButton').disabled=false}
   };
+  const connectTelegram = document.createElement('button');
+  connectTelegram.textContent = 'اتصال به تلگرام';
+  $('reloadBook').after(connectTelegram);
+  let telegramLink;
+  connectTelegram.onclick = async () => {
+    connectTelegram.disabled = true;
+    if (telegramLink) telegramLink.remove();
+    try {
+      const {data, error} = await client.functions.invoke('telegram-price/connect', {body: {}});
+      if (error) {
+        const details = await error.context?.json?.().catch(() => null);
+        throw Error(details?.message || 'اتصال به ربات انجام نشد.');
+      }
+      const target = new URL(data.link);
+      if (target.origin !== 'https://t.me') throw Error('لینک اتصال معتبر نیست.');
+      telegramLink = document.createElement('a');
+      telegramLink.href = target.href;
+      telegramLink.textContent = 'باز کردن ربات در تلگرام';
+      telegramLink.target = '_blank';
+      telegramLink.rel = 'noopener noreferrer';
+      connectTelegram.after(telegramLink);
+      statusText('تا ده دقیقه روی «باز کردن ربات در تلگرام» بزن و Start را انتخاب کن.');
+    } catch (error) {
+      statusText(error.message);
+    } finally {
+      connectTelegram.disabled = false;
+    }
+  };
   $('logout').onclick=async()=>{if(busy)return;await client.auth.signOut({scope:'local'})};
   setInterval(()=>refresh(),5000);
   window.addEventListener('focus',()=>refresh());
