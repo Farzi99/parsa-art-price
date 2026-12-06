@@ -1,5 +1,6 @@
 const blankBook = () => ({products:[],suppliers:[],quotes:[]});
 let revision=0, busy=false, authenticated=false, dirty=false;
+let refreshVersion = 0;
 let lastSaved=blankBook();
 const panel=document.querySelector('main');
 const statusText=message=>{$('syncStatus').textContent=message};
@@ -29,21 +30,35 @@ function applySnapshot(snapshot){
 }
 async function refresh(force=false){
   if(!authenticated || busy || (!force && document.hidden))return;
-  busy=true;
-  // Freeze mutations while a newer snapshot is being installed.
-  panel.inert=true;
-  try{
-    const next=await fetchBook();
-    if(force || next.revision!==revision){
-      if(dirty && !force){statusText('فهرست در دستگاه دیگری تغییر کرده است. قبل از ثبت، فرم را بررسی کنید.');return}
+  const version = ++refreshVersion;
+  // Only an explicit reload locks the form. Background reads can overlap typing or a save.
+  if (force) {
+    busy = true;
+    panel.inert = true;
+  }
+  try {
+    const next = await fetchBook();
+    if (!authenticated || version !== refreshVersion) return;
+    if (force || next.revision !== revision) {
+      if (!force && (dirty || document.activeElement?.matches('main input, main textarea, main select'))) {
+        statusText('فهرست در دستگاه دیگری تغییر کرده است. قبل از ثبت، فرم را بررسی کنید.');
+        return;
+      }
       applySnapshot(next);
     }
     statusText('فهرست به‌روز است');
-  }catch{statusText('دریافت اطلاعات ممکن نشد. اتصال را بررسی کنید.')}
-  finally{busy=false;panel.inert=!authenticated}
+  } catch {
+    if (authenticated && version === refreshVersion) statusText('دریافت اطلاعات ممکن نشد. اتصال را بررسی کنید.');
+  } finally {
+    if (force) {
+      busy = false;
+      panel.inert = !authenticated;
+    }
+  }
 }
 async function persist(){
   if(!authenticated || busy)return false;
+  ++refreshVersion;
   busy=true;panel.inert=true;statusText('در حال ذخیره…');
   try{
     const next=revision+1;
